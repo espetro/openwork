@@ -545,7 +545,8 @@ export async function schedule(context: Context): Promise<void> {
       if ([context.flags.at, context.flags.on, context.flags.timezone].some((value) => value !== undefined)) throw new CliError("usage", "--event-only does not take --at, --on or --timezone.")
       return { kind: "event" }
     }
-    const timezone = context.flags.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const formatter = Intl.DateTimeFormat() as unknown as { resolvedOptions?: () => Record<string, unknown> }
+    const timezone = context.flags.timezone ?? String(formatter.resolvedOptions?.().timeZone ?? "UTC")
     const time = timeOfDay(context.flags.at)
     const days = context.flags.on && context.flags.on.toLowerCase() !== "daily" ? daysOfWeek(context.flags.on) : []
     return days.length ? { kind: "weekly", timezone, daysOfWeek: days, ...time } : { kind: "daily", timezone, ...time }
@@ -597,10 +598,8 @@ async function addAgentToSlackChannel(context: Context, wanted: string, channelR
   const agent = await myAgent(context, session, wanted)
   const path = minePath(agent, "/slack-channels")
   const displayName = context.flags.as?.trim()
-  const body = {
-    ...(SLACK_CHANNEL_ID.test(channelRef) ? { channelId: channelRef } : { channel: channelRef }),
-    ...(displayName ? { displayName } : {}),
-  }
+  const body: Record<string, string> = SLACK_CHANNEL_ID.test(channelRef) ? { channelId: channelRef } : { channel: channelRef }
+  if (displayName) body.displayName = displayName
   if (dryRun(context, "POST", path, body)) return
   const added = await withRecentSignIn(context, session, (current) => api(context.io, current, "POST", path, body))
   const label = slackChannelLabel(added)
