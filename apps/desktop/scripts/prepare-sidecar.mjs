@@ -136,19 +136,28 @@ const opencodeAssetByTarget = {
 const opencodeAsset =
   opencodeAssetOverride ?? (resolvedTargetTriple ? opencodeAssetByTarget[resolvedTargetTriple] : null);
 
-const v1Pin = opencodeV1Pin(`v${normalizedOpencodeVersion}`, opencodeAsset, opencodeGithubRepo);
-prepareOpencodeV1({
-  sidecarDir,
-  asset: opencodeAsset,
-  url: `https://github.com/${opencodeGithubRepo}/releases/download/v${normalizedOpencodeVersion}/${opencodeAsset}`,
-  pin: v1Pin,
-  targets: [opencodeTargetName, opencodeBaseName].filter(Boolean),
-  sign: process.platform === "darwin" && resolvedTargetTriple?.includes("apple-darwin") ? adHocSignDarwin : null,
-});
+// Slim artifacts leave engine delivery to first-run provisioning (#3): the
+// binaries are the majority of the download and the runtime fetches the same
+// pinned, integrity-verified archives into the user cache instead. The flag
+// keeps full artifacts as the default while the slim flavor rolls out.
+const slimSidecars = process.env.OPENWORK_SLIM_SIDECARS === "1" || process.env.OPENWORK_SLIM_SIDECARS === "true";
 
-const opencodeV2Path = await prepareOpencodeV2(sidecarDir, resolvedTargetTriple);
-const opencodeV2TargetPath = join(sidecarDir, `opencode2-${resolvedTargetTriple}${isWindowsTarget ? ".exe" : ""}`);
-copyFileSync(opencodeV2Path, opencodeV2TargetPath);
+let opencodeV2Path = null;
+if (!slimSidecars) {
+  const v1Pin = opencodeV1Pin(`v${normalizedOpencodeVersion}`, opencodeAsset, opencodeGithubRepo);
+  prepareOpencodeV1({
+    sidecarDir,
+    asset: opencodeAsset,
+    url: `https://github.com/${opencodeGithubRepo}/releases/download/v${normalizedOpencodeVersion}/${opencodeAsset}`,
+    pin: v1Pin,
+    targets: [opencodeTargetName, opencodeBaseName].filter(Boolean),
+    sign: process.platform === "darwin" && resolvedTargetTriple?.includes("apple-darwin") ? adHocSignDarwin : null,
+  });
+
+  opencodeV2Path = await prepareOpencodeV2(sidecarDir, resolvedTargetTriple);
+  const opencodeV2TargetPath = join(sidecarDir, `opencode2-${resolvedTargetTriple}${isWindowsTarget ? ".exe" : ""}`);
+  copyFileSync(opencodeV2Path, opencodeV2TargetPath);
+}
 
 const openworkServerVersion = (() => {
   try {
@@ -162,11 +171,13 @@ const openworkServerVersion = (() => {
 const versions = {
   opencode2: {
     version: JSON.parse(readFileSync(constantsPath, "utf8")).opencodeV2Version,
-    sha256: sha256File(opencodeV2Path),
+    sha256: opencodeV2Path ? sha256File(opencodeV2Path) : "lazy",
   },
   opencode: {
     version: normalizedOpencodeVersion,
-    sha256: opencodeCandidatePath && existsSync(opencodeCandidatePath) ? sha256File(opencodeCandidatePath) : null,
+    sha256: slimSidecars
+      ? "lazy"
+      : opencodeCandidatePath && existsSync(opencodeCandidatePath) ? sha256File(opencodeCandidatePath) : null,
   },
   "openwork-server": {
     version: openworkServerVersion,
@@ -181,6 +192,9 @@ const missing = Object.entries(versions)
 if (missing.length) {
   console.error(`Sidecar version metadata incomplete for: ${missing.join(", ")}`);
   process.exit(1);
+}
+if (slimSidecars) {
+  console.error("Slim sidecars: engines left to first-run provisioning (OPENWORK_SLIM_SIDECARS).");
 }
 
 const versionsPath = join(sidecarDir, "versions.json");
