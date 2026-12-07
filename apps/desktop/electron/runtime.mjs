@@ -1,4 +1,5 @@
 import { startupPhase, withStartupPhase } from "./startup-log.mjs";
+import { ensureOpencodeV2, opencodeV2CacheDir } from "./engine-provision.mjs";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -1493,10 +1494,18 @@ export function createRuntimeManager({
   const freshInstallEngine = resolveFreshInstallEngine({
     markerPaths: openworkInstallMarkerPaths({ userDataDir, serverConfigPath: resolveOpenworkServerConfigPath(process.env) }),
   });
+  const artifactRoots = [
+    path.join(desktopRoot, "resources"),
+    process.resourcesPath ?? null,
+    path.dirname(app.getPath("exe")),
+    desktopRoot,
+  ].filter(Boolean);
+  const engineCacheDir = opencodeV2CacheDir(userDataDir, artifactRoots);
   const sidecarDirs = [
     path.join(desktopRoot, "resources", "sidecars"),
     process.resourcesPath ? path.join(process.resourcesPath, "sidecars") : null,
     path.join(path.dirname(app.getPath("exe")), "sidecars"),
+    engineCacheDir,
   ].filter(Boolean);
   let systemCaPromise = null;
 
@@ -1948,6 +1957,14 @@ export function createRuntimeManager({
     // The embedded server resolves v2 independently of v1. Give both engines
     // absolute bundled paths before loading it, never a PATH/cache download.
     // Keep triple-name support for dev and older packaged layouts.
+    // When no bundled or previously cached v2 engine exists, fetch the pinned
+    // archive into the versioned user cache first: artifacts without baked
+    // sidecars provision it here on first run. Failure stops startup with an
+    // actionable error instead of silently degrading the engine.
+    if (engineCacheDir) {
+      await withStartupPhase("engine.provision", () =>
+        ensureOpencodeV2(engineCacheDir, sidecarDirs.slice(0, -1), { artifactRoots }));
+    }
     const engineEnv = bundledEngineEnv(sidecarDirs, { required: app.isPackaged });
     if (managedOpencode) engineEnv.OPENWORK_OPENCODE_BIN = managedOpencode.path;
     const serverEnv = await buildChildEnv(engineEnv);
