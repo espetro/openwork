@@ -65,13 +65,15 @@ export function processIo(): Io {
         input.resume()
         input.setEncoding("utf8")
         let value = ""
+        let finished = false
         const finish = () => {
-          input.off("data", onData)
+          finished = true
           input.setRawMode(false)
           input.pause()
           process.stderr.write("\n")
         }
         const onData = (chunk: string) => {
+          if (finished) return
           for (const char of chunk) {
             if (char === "\r" || char === "\n" || char === "\u0004") {
               finish()
@@ -86,17 +88,23 @@ export function processIo(): Io {
             value = char === "\u007f" || char === "\b" ? value.slice(0, -1) : value + char
           }
         }
-        input.on("data", onData)
+        input.on("data", onData as unknown as (chunk: Uint8Array) => void)
       }),
     fetch: globalThis.fetch,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     exec: (program, args, options) =>
       new Promise((resolve, reject) => {
         const child = spawn(program, args, { env: options.env, stdio: ["inherit", "pipe", "pipe"] })
-        child.stdout.setEncoding("utf8")
-        child.stderr.setEncoding("utf8")
-        child.stdout.on("data", (text: string) => process.stdout.write(options.out.push(text)))
-        child.stderr.on("data", (text: string) => process.stderr.write(options.err.push(text)))
+        const stdout = child.stdout
+        const stderr = child.stderr
+        if (stdout === null || stderr === null) {
+          reject(new CliError("spawn_pipes", "Child stdio pipes unavailable."))
+          return
+        }
+        stdout.setEncoding("utf8")
+        stderr.setEncoding("utf8")
+        stdout.on("data", (text: string) => process.stdout.write(options.out.push(text)))
+        stderr.on("data", (text: string) => process.stderr.write(options.err.push(text)))
         child.on("error", reject)
         child.on("close", (code, signal) => {
           process.stdout.write(options.out.end())
